@@ -1,0 +1,483 @@
+---
+title: "R Notebook"
+output: 
+  html_document: 
+    toc: true
+---
+
+```{r}
+# load the necessary Libraries
+library(data.table)
+library(dplyr)
+library(ggplot2)
+
+
+```
+
+```{r}
+# import the data
+retail_data <- fread("C:\\Users\\CYBER SPACE\\Desktop\\my_projects\\R\\Quantum Analysis\\QVI_data.csv")
+```
+
+```{r}
+# set themes for plots
+theme_set(theme_bw())
+theme_update(plot.title = element_text(hjust = 0.5))
+
+```
+
+```{r}
+# Add a new month ID column in the format yyyymm
+retail_data[, YEARMONTH := as.integer(format(DATE, "%Y%m"))]
+
+# Calculate measures for each store and month
+measureOverTime <- retail_data[, .(totSales = sum(TOT_SALES),
+                           nCustomers = uniqueN(LYLTY_CARD_NBR),
+                           nTxnPerCust = .N / uniqueN(LYLTY_CARD_NBR),
+                           nChipsPerTxn = sum(PROD_QTY) / .N,
+                           avgPricePerUnit = sum(TOT_SALES) / sum(PROD_QTY)),
+                       by = .(STORE_NBR, YEARMONTH)][order(STORE_NBR, YEARMONTH)]
+
+```
+
+```{r}
+# Filter to pre-Trial Period
+storeWithFullObs <- unique(measureOverTime[, .N, STORE_NBR][N == 12, STORE_NBR])
+preTrialMeasures <- measureOverTime[YEARMONTH < 201902 & STORE_NBR %in% storeWithFullObs]
+```
+
+```{r}
+# fuction to calculate corraltion score
+calclateCorrelation <- function(inputTable, metricCol, storeComparison) {
+  calcCorrTable = data.table(Store1 = numeric(), Store2 = numeric(), corr_measure = numeric())
+  storeNumber <- unique(inputTable[, STORE_NBR])
+  
+  for (i in storeNumbers){
+    if (i == storeComparison) next
+        
+        # Get data for both stores
+        storeComparisonData <- inputTable[STORE_NBR == storeComparison, eval(metricCol)]
+        storeData <- inputTable[STORE_NBR == i, eval(metricCol)]
+        
+        # calculate correlation if we have enough data points
+        if (length(storeComparisonData) > 1 && length(storeData) > 1) {
+          corrValue <- cor(storeComparisonData, storeData)
+          
+          
+          calculatedMeasure = data.table("Store1" = storeComparison,
+                                         "Store2" = i,
+                                         "corr_measure" = corrValue)
+          calcCorrTable <- rbind(calcCorrTable, calculatedMeasure)
+        }
+        
+  }
+  return(calcCorrTable)
+}
+```
+
+#### Calculate correlation and magnitude
+
+```{r}
+##function to calculate magnitude distance score
+calculateMagnitudeDistance <- function(inputTable, metricCol, storeComparison) {
+  calcDistTable = data.table(Store1 = numeric(), Store2 = numeric(), YEARMONTH = numeric(), measure = numeric())
+  
+  storeNumbers <- unique(inputTable[, STORE_NBR])
+  
+  
+  for (i in storeNumbers) {
+    if (i == storeComparison) next
+        
+        # Get months that both stores have data for
+        commonMonths <- intersect(inputTable[STORE_NBR == storeComparison, YEARMONTH],
+                                 inputTable[STORE_NBR == i, YEARMONTH])
+        for (month in commonMonths) {
+            storeCompValue <- inputTable[STORE_NBR == storeComparison & YEARMONTH == month, eval(metricCol)]
+            storeValue <- inputTable[STORE_NBR == i & YEARMONTH == month, eval(metricCol)]
+            
+            if (length(storeCompValue) > 0 && length(storeValue) > 0) {
+              calculatedMeasure = data.table("Store1" = storeComparison,
+                                             "Store2" = i,
+                                             "YEARMONTH" = inputTable[STORE_NBR == storeComparison , YEARMONTH],
+                                             "measure" = abs(storeCompValue - storeValue))
+                calcDistTable <- rbind(calcDistTable, calculatedMeasure)
+            }
+  }
+}
+  # Standardize the magnitude distance
+    if (nrow(calcDistTable) > 0) {
+        minMaxDist <- calcDistTable[, .(minDist = min(measure), 
+                                       maxDist = max(measure)), 
+                                   by = c("Store1", "YEARMONTH")]
+        distTable <- merge(calcDistTable, minMaxDist, by = c("Store1", "YEARMONTH"))
+        distTable[, magnitudeMeasure := 1 - (measure - minDist)/(maxDist - minDist)]
+        
+        finalDistTable <- distTable[, .(mag_measure = mean(magnitudeMeasure)), 
+                                   by = .(Store1, Store2)]
+        return(finalDistTable)
+    } else {
+        return(data.table(Store1 = numeric(), Store2 = numeric(), mag_measure = numeric()))
+    }
+}
+  
+```
+
+#### Trial store 77
+
+```{r}
+trial_store_77 <- 77
+corr_nSales <- calculateCorrelation(preTrialMeasures,quote(totSales), trial_store_77)
+corr_nCustomers <- calculateCorrelation(preTrialMeasures, quote(nCustomers), trial_store_77)
+
+#then use function for calculating magnitude distance
+magnitude_nSales <- calculateMagnitudeDistance(preTrialMeasures, quote(totSales), trial_store_77)
+magnitude_nCustomers <- calculateMagnitudeDistance(preTrialMeasures, quote(nCustomers), trial_store_77)
+
+# Create combined scores
+corr_weight <- 0.5
+score_nSales <- merge(corr_nSales, magnitude_nSales, by = c("Store1", "Store2"))
+score_nSales[, scoreNSales := corr_weight * corr_measure + (1 - corr_weight) * mag_measure]
+
+score_nCustomers <- merge(corr_nCustomers, magnitude_nCustomers, by = c("Store1", "Store2"))
+score_nCustomers[, scoreNCust := corr_weight * corr_measure + (1 - corr_weight) * mag_measure]
+
+# Combine scores across drivers
+score_Control <- merge(score_nSales, score_nCustomers, by = c("Store1", "Store2"))
+score_Control[, finalControlScore := (scoreNSales + scoreNCust)/2]
+
+# Select control store (highest score, excluding trial store itself)
+control_store <- score_Control[Store1 == trial_store_77][order(-finalControlScore)][2, Store2]
+control_store
+
+```
+
+##### 41 control stores for trial store 77 selected
+
+#### Let us visualize the trend based on the drivers
+
+```{r}
+#Visual Check on trends based on the drivers
+
+measureOverTimeSales <- measureOverTime
+pastSales <- measureOverTimeSales[, Store_type := ifelse(STORE_NBR == trial_store_77, "Trial",
+                                                         ifelse(STORE_NBR == control_store, "Control", "Other Stores"))
+                                  ][YEARMONTH < 201903,]
+pastSales <- pastSales[, .(totSales = mean(totSales)), by = c("YEARMONTH", "Store_type")]
+pastSales[, TransactionMonth := as.Date(paste0(YEARMONTH %/% 100, "-",  sprintf("%02d", YEARMONTH %% 100), "-01"))]
+
+ggplot(pastSales, aes(TransactionMonth, totSales, color = Store_type)) +
+  geom_line() + 
+  labs(x = "Month of operation", y = "Total sales", title = "Total sales by month")
+                                      
+```
+
+##### We can observe low sales for trial 77
+
+```{r}
+# Visual check for customer trends
+measureOverTimeCusts <- measureOverTime
+pastCustomers <- measureOverTimeCusts[, Store_type := ifelse(STORE_NBR == trial_store_77, "Trial",
+                                                            ifelse(STORE_NBR == control_store, "Control", "Other stores"))][YEARMONTH < 201903,]
+pastCustomers <- pastCustomers[, .(nCustomers = mean(nCustomers)), by = c("YEARMONTH", "Store_type")]
+pastCustomers[, TransactionMonth := as.Date(paste0(YEARMONTH %/% 100, "-", 
+                                                 sprintf("%02d", YEARMONTH %% 100), "-01"))]
+ggplot(pastCustomers, aes(TransactionMonth, nCustomers, color = Store_type)) +
+    geom_line() + 
+    labs(x = "Month of operation", y = "Number of customers", 
+         title = "Number of customers by month")
+```
+
+##### We can also observe low customers during the trial period
+
+#### Assessment Trial for Store 77
+
+```{r}
+# Scale pre-trial control sales to match trial store
+scalingFactorForControlSales <- preTrialMeasures[STORE_NBR == trial_store_77 & YEARMONTH < 201902, sum(totSales)] /
+                               preTrialMeasures[STORE_NBR == control_store & YEARMONTH < 201902, sum(totSales)]
+
+# Apply scaling factor
+measureOverTimeSales <- measureOverTime
+scaledControlSales <- measureOverTimeSales[STORE_NBR == control_store, ]
+scaledControlSales[, controlSales := totSales * scalingFactorForControlSales]
+
+# Calculate percentage difference
+percentageDiff <- merge(scaledControlSales[, .(YEARMONTH, controlSales)],
+                       measureOverTimeSales[STORE_NBR == trial_store_77, .(YEARMONTH, totSales)],
+                       by = "YEARMONTH")
+percentageDiff[, percentageDiff := abs(controlSales - totSales)/controlSales]
+
+# Calculate standard deviation and t-values
+stdDev <- sd(percentageDiff[YEARMONTH < 201902, percentageDiff])
+degreesOfFreedom <- 7
+percentageDiff[, tValue := (percentageDiff - 0)/stdDev]
+percentageDiff[, TransactionMonth := as.Date(paste0(YEARMONTH %/% 100, "-", 
+                                                   sprintf("%02d", YEARMONTH %% 100), "-01"))]
+
+# Check significance
+t_critical <- qt(0.95, degreesOfFreedom)
+percentageDiff[YEARMONTH >= 201902, .(YEARMONTH, tValue, isSignificant = tValue > t_critical)]
+```
+
+```{r}
+# Create visualization with confidence intervals
+measureOverTimeSales <- measureOverTime
+pastSales <- measureOverTimeSales[, Store_type := ifelse(STORE_NBR == trial_store_77, "Trial",
+                                                        ifelse(STORE_NBR == control_store, "Control", "Other stores"))
+                                 ][YEARMONTH < 201905, ]
+pastSales <- pastSales[, .(totSales = mean(totSales)), by = c("YEARMONTH", "Store_type")]
+pastSales[, TransactionMonth := as.Date(paste0(YEARMONTH %/% 100, "-", 
+                                             sprintf("%02d", YEARMONTH %% 100), "-01"))]
+
+# Calculate confidence intervals
+pastSales_Controls95 <- pastSales[Store_type == "Control", ]
+pastSales_Controls95[, totSales := totSales * (1 + stdDev * 2)]
+pastSales_Controls95[, Store_type := "Control 95th % confidence interval"]
+
+pastSales_Controls5 <- pastSales[Store_type == "Control", ]
+pastSales_Controls5[, totSales := totSales * (1 - stdDev * 2)]
+pastSales_Controls5[, Store_type := "Control 5th % confidence interval"]
+
+trialAssessment <- rbind(pastSales, pastSales_Controls95, pastSales_Controls5)
+
+# Plot with trial period highlighted
+ggplot(trialAssessment, aes(TransactionMonth, totSales, color = Store_type)) +
+    geom_rect(data = trialAssessment[YEARMONTH < 201905 & YEARMONTH > 201901, ],
+              aes(xmin = min(TransactionMonth), xmax = max(TransactionMonth), 
+                  ymin = 0, ymax = Inf), alpha = 0.1, fill = "grey", color = NA) +
+    geom_line() +
+    labs(x = "Month of operation", y = "Total sales", title = "Total sales by month")
+
+```
+
+### Trial store 86
+
+```{r}
+trial_store_86 <- 86
+corr_nSales <- calculateCorrelation(preTrialMeasures,quote(totSales), trial_store_86)
+corr_nCustomers <- calculateCorrelation(preTrialMeasures, quote(nCustomers), trial_store_86)
+
+#then use function for calculating magnitude distance
+magnitude_nSales <- calculateMagnitudeDistance(preTrialMeasures, quote(totSales), trial_store_86)
+magnitude_nCustomers <- calculateMagnitudeDistance(preTrialMeasures, quote(nCustomers), trial_store_86)
+
+# Create combined scores
+corr_weight <- 0.5
+score_nSales <- merge(corr_nSales, magnitude_nSales, by = c("Store1", "Store2"))
+score_nSales[, scoreNSales := corr_weight * corr_measure + (1 - corr_weight) * mag_measure]
+
+score_nCustomers <- merge(corr_nCustomers, magnitude_nCustomers, by = c("Store1", "Store2"))
+score_nCustomers[, scoreNCust := corr_weight * corr_measure + (1 - corr_weight) * mag_measure]
+
+# Combine scores across drivers
+score_Control <- merge(score_nSales, score_nCustomers, by = c("Store1", "Store2"))
+score_Control[, finalControlScore := (scoreNSales + scoreNCust)/2]
+
+# Select control store (highest score, excluding trial store itself)
+control_store <- score_Control[Store1 == trial_store_86][order(-finalControlScore)][2, Store2]
+control_store
+```
+
+#### Control store 109 were selected for trial store 86
+
+```{r}
+#Visual Check on trends based on the drivers for store 68
+
+measureOverTimeSales <- measureOverTime
+pastSales <- measureOverTimeSales[, Store_type := ifelse(STORE_NBR == trial_store_86, "Trial Store 86",
+                                                         ifelse(STORE_NBR == control_store, "Control", "Other Stores"))
+                                  ][YEARMONTH < 201903,]
+pastSales <- pastSales[, .(totSales = mean(totSales)), by = c("YEARMONTH", "Store_type")]
+pastSales[, TransactionMonth := as.Date(paste0(YEARMONTH %/% 100, "-",  sprintf("%02d", YEARMONTH %% 100), "-01"))]
+
+ggplot(pastSales, aes(TransactionMonth, totSales, color = Store_type)) +
+  geom_line() + 
+  labs(x = "Month of operation", y = "Total sales", title = "Total sales by month")
+                                      
+```
+
+#### We noticed an increased number of sales and customers
+
+```{r}
+# Visual check for customer trends(trial store 86)
+measureOverTimeCusts <- measureOverTime
+pastCustomers <- measureOverTimeCusts[, Store_type := ifelse(STORE_NBR == trial_store_86, "Trial Store 86",
+                                                            ifelse(STORE_NBR == control_store, "Control", "Other stores"))][YEARMONTH < 201903,]
+pastCustomers <- pastCustomers[, .(nCustomers = mean(nCustomers)), by = c("YEARMONTH", "Store_type")]
+pastCustomers[, TransactionMonth := as.Date(paste0(YEARMONTH %/% 100, "-", 
+                                                 sprintf("%02d", YEARMONTH %% 100), "-01"))]
+ggplot(pastCustomers, aes(TransactionMonth, nCustomers, color = Store_type)) +
+    geom_line() + 
+    labs(x = "Month of operation", y = "Number of customers", 
+         title = "Number of customers by month")
+```
+
+##### Assesment trial for Trial 86
+
+```{r}
+# Scale pre-trial control sales to match trial store
+scalingFactorForControlSales <- preTrialMeasures[STORE_NBR == trial_store_86 & YEARMONTH < 201902, sum(totSales)] /
+                               preTrialMeasures[STORE_NBR == control_store & YEARMONTH < 201902, sum(totSales)]
+
+# Apply scaling factor
+measureOverTimeSales <- measureOverTime
+scaledControlSales <- measureOverTimeSales[STORE_NBR == control_store, ]
+scaledControlSales[, controlSales := totSales * scalingFactorForControlSales]
+
+# Calculate percentage difference
+percentageDiff <- merge(scaledControlSales[, .(YEARMONTH, controlSales)],
+                       measureOverTimeSales[STORE_NBR == trial_store_86, .(YEARMONTH, totSales)],
+                       by = "YEARMONTH")
+percentageDiff[, percentageDiff := abs(controlSales - totSales)/controlSales]
+
+# Calculate standard deviation and t-values
+stdDev <- sd(percentageDiff[YEARMONTH < 201902, percentageDiff])
+degreesOfFreedom <- 7
+percentageDiff[, tValue := (percentageDiff - 0)/stdDev]
+percentageDiff[, TransactionMonth := as.Date(paste0(YEARMONTH %/% 100, "-", 
+                                                   sprintf("%02d", YEARMONTH %% 100), "-01"))]
+
+# Check significance
+t_critical <- qt(0.95, degreesOfFreedom)
+percentageDiff[YEARMONTH >= 201902, .(YEARMONTH, tValue, isSignificant = tValue > t_critical)]
+```
+
+```{r}
+# Create visualization with confidence intervals
+measureOverTimeSales <- measureOverTime
+pastSales <- measureOverTimeSales[, Store_type := ifelse(STORE_NBR == trial_store_86, "Trial",
+                                                        ifelse(STORE_NBR == control_store, "Control", "Other stores"))
+                                 ][YEARMONTH < 201905, ]
+pastSales <- pastSales[, .(totSales = mean(totSales)), by = c("YEARMONTH", "Store_type")]
+pastSales[, TransactionMonth := as.Date(paste0(YEARMONTH %/% 100, "-", 
+                                             sprintf("%02d", YEARMONTH %% 100), "-01"))]
+
+# Calculate confidence intervals
+pastSales_Controls95 <- pastSales[Store_type == "Control", ]
+pastSales_Controls95[, totSales := totSales * (1 + stdDev * 2)]
+pastSales_Controls95[, Store_type := "Control 95th % confidence interval"]
+
+pastSales_Controls5 <- pastSales[Store_type == "Control", ]
+pastSales_Controls5[, totSales := totSales * (1 - stdDev * 2)]
+pastSales_Controls5[, Store_type := "Control 5th % confidence interval"]
+
+trialAssessment <- rbind(pastSales, pastSales_Controls95, pastSales_Controls5)
+
+# Plot with trial period highlighted
+ggplot(trialAssessment, aes(TransactionMonth, totSales, color = Store_type)) +
+    geom_rect(data = trialAssessment[YEARMONTH < 201905 & YEARMONTH > 201901, ],
+              aes(xmin = min(TransactionMonth), xmax = max(TransactionMonth), 
+                  ymin = 0, ymax = Inf), alpha = 0.1, fill = "grey", color = NA) +
+    geom_line() +
+    labs(x = "Month of operation", y = "Total sales", title = "Total sales by month")
+
+
+```
+
+### Trial store 88
+
+```{r}
+trial_store_88 <- 88
+corr_nSales <- calculateCorrelation(preTrialMeasures,quote(totSales), trial_store_88)
+corr_nCustomers <- calculateCorrelation(preTrialMeasures, quote(nCustomers), trial_store_88)
+
+#then use function for calculating magnitude distance
+magnitude_nSales <- calculateMagnitudeDistance(preTrialMeasures, quote(totSales), trial_store_88)
+magnitude_nCustomers <- calculateMagnitudeDistance(preTrialMeasures, quote(nCustomers), trial_store_88)
+
+# Create combined scores
+corr_weight <- 0.5
+score_nSales <- merge(corr_nSales, magnitude_nSales, by = c("Store1", "Store2"))
+score_nSales[, scoreNSales := corr_weight * corr_measure + (1 - corr_weight) * mag_measure]
+
+score_nCustomers <- merge(corr_nCustomers, magnitude_nCustomers, by = c("Store1", "Store2"))
+score_nCustomers[, scoreNCust := corr_weight * corr_measure + (1 - corr_weight) * mag_measure]
+
+# Combine scores across drivers
+score_Control <- merge(score_nSales, score_nCustomers, by = c("Store1", "Store2"))
+score_Control[, finalControlScore := (scoreNSales + scoreNCust)/2]
+
+# Select control store (highest score, excluding trial store itself)
+control_store <- score_Control[Store1 == trial_store_88][order(-finalControlScore)][2, Store2]
+control_store
+```
+
+#### Control stores 237 were selected for trial store 88
+
+```{r}
+#Visual Check on trends based on the drivers for store 88
+
+measureOverTimeSales <- measureOverTime
+pastSales <- measureOverTimeSales[, Store_type := ifelse(STORE_NBR == trial_store_88, "Trial Store 88",
+                                                         ifelse(STORE_NBR == control_store, "Control", "Other Stores"))
+                                  ][YEARMONTH < 201903,]
+pastSales <- pastSales[, .(totSales = mean(totSales)), by = c("YEARMONTH", "Store_type")]
+pastSales[, TransactionMonth := as.Date(paste0(YEARMONTH %/% 100, "-",  sprintf("%02d", YEARMONTH %% 100), "-01"))]
+
+ggplot(pastSales, aes(TransactionMonth, totSales, color = Store_type)) +
+  geom_line() + 
+  labs(x = "Month of operation", y = "Total sales", title = "Total sales by month")
+                                      
+```
+
+```{r}
+# Visual check for customer trends(trial store 88)
+measureOverTimeCusts <- measureOverTime
+pastCustomers <- measureOverTimeCusts[, Store_type := ifelse(STORE_NBR == trial_store_88, "Trial Store 88",
+                                                            ifelse(STORE_NBR == control_store, "Control", "Other stores"))][YEARMONTH < 201903,]
+pastCustomers <- pastCustomers[, .(nCustomers = mean(nCustomers)), by = c("YEARMONTH", "Store_type")]
+pastCustomers[, TransactionMonth := as.Date(paste0(YEARMONTH %/% 100, "-", 
+                                                 sprintf("%02d", YEARMONTH %% 100), "-01"))]
+ggplot(pastCustomers, aes(TransactionMonth, nCustomers, color = Store_type)) +
+    geom_line() + 
+    labs(x = "Month of operation", y = "Number of customers", 
+         title = "Number of customers by month")
+```
+
+Assesment trial for Trial 88
+
+```{r}
+measureOverTimeSales <- measureOverTime
+pastSales <- measureOverTimeSales[, Store_type := ifelse(STORE_NBR == trial_store_88, "Trial 88",
+                                                        ifelse(STORE_NBR == control_store, "Control", "Other stores"))
+                                 ][YEARMONTH < 201905, ]
+pastSales <- pastSales[, .(totSales = mean(totSales)), by = c("YEARMONTH", "Store_type")]
+pastSales[, TransactionMonth := as.Date(paste0(YEARMONTH %/% 100, "-", 
+                                             sprintf("%02d", YEARMONTH %% 100), "-01"))]
+
+# Calculate confidence intervals
+pastSales_Controls95 <- pastSales[Store_type == "Control", ]
+pastSales_Controls95[, totSales := totSales * (1 + stdDev * 2)]
+pastSales_Controls95[, Store_type := "Control 95th % confidence interval"]
+
+pastSales_Controls5 <- pastSales[Store_type == "Control", ]
+pastSales_Controls5[, totSales := totSales * (1 - stdDev * 2)]
+pastSales_Controls5[, Store_type := "Control 5th % confidence interval"]
+
+trialAssessment <- rbind(pastSales, pastSales_Controls95, pastSales_Controls5)
+
+# Plot with trial period highlighted
+ggplot(trialAssessment, aes(TransactionMonth, totSales, color = Store_type)) +
+    geom_rect(data = trialAssessment[YEARMONTH < 201905 & YEARMONTH > 201901, ],
+              aes(xmin = min(TransactionMonth), xmax = max(TransactionMonth), 
+                  ymin = 0, ymax = Inf), alpha = 0.1, fill = "grey", color = NA) +
+    geom_line() +
+    labs(x = "Month of operation", y = "Total sales", title = "Total sales by month")
+
+```
+
+#### Trial store 77
+
+Control stores 41 were select There were no significant sales and number of customers in control store 77,except in feb 2019.but other remaining months were worse in sales and customers
+
+#### Trial store 86
+
+control stores 106 were selected. There was a also a significant increase in sales throughout the trial period alongside the number of customers
+
+#### Trial store 88
+
+Control stores 237 were selected Significant sales increase was recorded and increase in number of customers
+
+#### Recommendation
+
+Trial stores 86 and 88 showed a positive effect on sales,unless trial store 77 that didn't have sales and the number of customers were also very low Potential measures for trial store 77 should be put in place,such as advertising and promotional pricing
